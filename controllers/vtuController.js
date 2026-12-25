@@ -38,122 +38,229 @@ function calculateDiscount(network, amount) {
 }
 
 // ================== BUY AIRTIME ==================
+
+// ================== BUY AIRTIME (SMEPLUG) ==================
 exports.buyAirtime = async (req, res) => {
+  let uid;
+  let requestId;
+  let amountKobo = 0;
+  let walletDebited = false;
+
   try {
-    const uid = req.auth?.uid;
+    // 1. AUTHENTICATION
+    uid = req.auth?.uid;
+
     if (!uid) {
-      return res.status(401).json({ error: "Unauthorized" });
+      return res.status(401).json({
+        success: false,
+        error: "Unauthorized",
+      });
     }
 
+    // 2. INPUT VALIDATION
     const network = req.body.network?.toUpperCase();
-    const amount = req.body.amount;
+    const amount = Number(req.body.amount);
     const phone = req.body.phone;
+
     if (!network || !amount || !phone) {
-  return res.status(400).json({ error: "Missing required fields" });
-}
-
-if (amount < 50) {
-  return res.status(400).json({
-    error: "Minimum airtime purchase is ₦50",
-  });
-}
-
-    // Convert network
-    const providerNetwork = clubKonnectNetworkMap[network];
-    if (!providerNetwork) {
-      return res.status(400).json({ error: "Invalid network" });
+      return res.status(400).json({
+        success: false,
+        error: "Missing required fields",
+      });
     }
 
-    const requestId = generateRequestID();
-    const finalAmount = calculateDiscount(network, amount);
-    const amountKobo = Math.round(finalAmount * 100);
+    if (!Number.isFinite(amount) || amount < 50) {
+      return res.status(400).json({
+        success: false,
+        error: "Minimum airtime purchase is ₦50",
+      });
+    }
 
-    // 1️⃣ DEBIT WALLET FIRST
+    // 3. SMEPLUG NETWORK MAPPING
+    const smeplugNetworkMap = {
+      MTN: 1,
+      AIRTEL: 2,
+      GLO: 3,
+      "9MOBILE": 4,
+    };
+
+    const networkId = smeplugNetworkMap[network];
+
+    if (!networkId) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid network",
+      });
+    }
+
+    // 4. GENERATE REQUEST ID
+    requestId = generateRequestID();
+
+    // Preserve existing airtime pricing
+    const finalAmount = calculateDiscount(network, amount);
+
+    amountKobo = Math.round(finalAmount * 100);
+
+    // 5. DEBIT USER WALLET
     const debitResult = await debitWallet(
       uid,
       requestId,
       amountKobo,
-      { purpose: "buy_airtime" }
+      {
+        purpose: "buy_airtime",
+        network,
+        phone,
+        provider: "SMEPLUG",
+      }
     );
 
     if (!debitResult.success) {
-      return res.status(400).json({ error: "Insufficient wallet balance" });
-    }
-
-    // 2️⃣ CALL PROVIDER
-    let providerResponse;
-    try {
-      providerResponse = await axios.get(
-        process.env.CLUBKONNECT_AIRTIME_URL,
-        {
-          params: {
-            UserID: process.env.CLUBKONNECT_USER_ID,
-            APIKey: process.env.CLUBKONNECT_API_KEY,
-            MobileNetwork: providerNetwork,
-            Amount: amount,
-            MobileNumber: phone,
-            RequestID: requestId,
-          },
-        }
-      );
-    } catch (err) {
-      // 🔁 REFUND ON PROVIDER FAILURE
-      await creditWalletIdempotent(
-        uid,
-        "REFUND-" + requestId,
-        amountKobo,
-        { reason: "airtime_provider_failed" }
-      );
-
-      return res.status(500).json({
-        error: "Provider request failed",
-        detail: err.response?.data || err.message,
-      });
-    }
-
-    const clubResponse = providerResponse.data;
-
-    // 3️⃣ CHECK PROVIDER STATUS
-    if (clubResponse.statuscode !== "100") {
-      await creditWalletIdempotent(
-        uid,
-        "REFUND-" + requestId,
-        amountKobo,
-        { reason: "airtime_failed" }
-      );
-
       return res.status(400).json({
-        error: "Airtime purchase failed",
-        detail: clubResponse,
+        success: false,
+        error: "Insufficient wallet balance",
       });
     }
 
-    // 4️⃣ SAVE TRANSACTION
-    await Transaction.create({
-      userId: uid,
-      orderId: clubResponse.orderid,
-      phone,
-      network,
-      provider: "CLUBKONNECT",
-      amount,
+    walletDebited = true;
+
+    console.log("SMEPLUG AIRTIME WALLET DEBIT:", {
+      uid,
       requestId,
-      status: "success",
-      providerResponse: clubResponse,
+      network,
+      amount,
+      amountKobo,
     });
 
-    // 5️⃣ SUCCESS RESPONSE
-    return res.status(200).json({
-      success: true,
-      message: "Airtime purchase successful",
-      requestId,
-      orderId: clubResponse.orderid,
+    // 6. CALL SMEPLUG PROVIDER
+    const providerResponse = await smeplugService.buyAirtime({
+      network_id: networkId,
+      phone,
+      amount,
+      request_id: requestId,
     });
+
+    console.log(
+      "NORMALIZED SMEPLUG AIRTIME RESPONSE:",
+      JSON.stringify(providerResponse, null, 2)
+    );
+
+    // 7. PROVIDER SUCCESS
+    if (providerResponse?.status === "success") {
+      await Transaction.create({
+        userId: uid,
+        orderId: providerResponse.reference,
+        phone,
+        network,
+        provider: "SMEPLUG",
+        amount,
+        requestId,
+        status: "success",
+        providerResponse:
+          providerResponse.raw || providerResponse,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message:
+          providerResponse.message ||
+          "Airtime purchase successful",
+        requestId,
+        orderId: providerResponse.reference,
+      });
+    }
+
+    // 8. PROVIDER FAILURE / UNCERTAIN RESULT
+    if (providerResponse?.status === "failed") {
+
+      const raw = providerResponse.raw;
+
+      // Only refund when the provider explicitly
+      // reports that the transaction was rejected.
+      const explicitlyRejected =
+        raw?.status === false ||
+        raw?.success === false;
+
+      if (explicitlyRejected) {
+        await creditWalletIdempotent(
+          uid,
+          "REFUND-" + requestId,
+          amountKobo,
+          {
+            reason: "smeplug_airtime_failed",
+          }
+        );
+
+        return res.status(400).json({
+          success: false,
+          error:
+            providerResponse.error ||
+            "Airtime purchase failed",
+          detail: raw,
+        });
+      }
+
+      // Unknown outcome: preserve the debit.
+      // Do not risk a duplicate purchase or double refund.
+      await Transaction.create({
+        userId: uid,
+        phone,
+        network,
+        provider: "SMEPLUG",
+        amount,
+        requestId,
+        status: "pending",
+        providerResponse:
+          raw || providerResponse,
+      });
+
+      return res.status(200).json({
+        success: true,
+        pending: true,
+        message:
+          "Airtime purchase is being verified. Please do not retry yet.",
+        requestId,
+      });
+    }
+
+    throw new Error("Unexpected SMEPlug response");
 
   } catch (err) {
-    console.error("Buy airtime error:", err);
+    console.error(
+      "BUY SMEPLUG AIRTIME ERROR:",
+      err.response?.data || err.message
+    );
+
+    // Do not automatically refund an uncertain
+    // provider outcome.
+    if (walletDebited && uid && requestId) {
+      try {
+        await Transaction.create({
+          userId: uid,
+          phone: req.body.phone,
+          network: req.body.network,
+          provider: "SMEPLUG",
+          amount: Number(req.body.amount),
+          requestId,
+          status: "pending",
+          providerResponse: {
+            error: err.message,
+          },
+        });
+      } catch (saveError) {
+        console.error(
+          "SMEPLUG PENDING TRANSACTION SAVE ERROR:",
+          saveError
+        );
+      }
+    }
+
     return res.status(500).json({
-      status: false,
-      error: "Internal server error",
+      success: false,
+      pending: walletDebited,
+      error: walletDebited
+        ? "Airtime result is uncertain. Please contact support before retrying."
+        : "Internal server error",
+      requestId,
     });
   }
 };
