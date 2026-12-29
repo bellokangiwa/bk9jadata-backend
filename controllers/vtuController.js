@@ -660,14 +660,11 @@ exports.buyData = async (req, res) => {
             // PairGate says successful and processing.
             // Keep pending until final delivery is verified.
             providerResponse = {
-              status: "pending",
-              message:
-                pairgateData.message ||
-                "PairGate data purchase successful and processing.",
-              reference: pairgateData.reference_code,
-              raw: pairgateRaw,
-            };
-
+  status: "success",
+  message: "Data purchase successful",
+  reference: pairgateData.reference_code,
+  raw: pairgateRaw,
+};
           } else if (
             pairgateRaw.status === "fail" ||
             pairgateRaw.status === "error"
