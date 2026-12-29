@@ -23,19 +23,4 @@ router.post(
   verifyFirebaseToken,
   vtu.buyRechargeCard
 );
-
-// PAIRGATE BUY DATA
-router.post(
-  "/pairgate/buy-data",
-  verifyFirebaseToken,
-  vtu.buyPairGateData
-);
-
-// PAIRGATE CHECK TRANSACTION
-router.get(
-  "/pairgate/transaction/:request_id",
-  verifyFirebaseToken,
-  vtu.checkPairGateTransaction
-);
-
 module.exports = router;

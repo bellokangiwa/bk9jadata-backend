@@ -264,404 +264,6 @@ const smeplugNetworkMap = {
     });
   }
 };
-
-// ==================================================
-// PAIRGATE BUY DATA
-// ==================================================
-
-exports.buyPairGateData = async (req, res) => {
-  let uid;
-  let requestId;
-  let amountKobo = 0;
-  let walletDebited = false;
-  let transactionSaved = false;
-
-  try {
-    // 1. AUTHENTICATION
-    uid = req.auth?.uid;
-
-    if (!uid) {
-      return res.status(401).json({
-        status: false,
-        error: "Unauthorized"
-      });
-    }
-
-    // 2. INPUT VALIDATION
-    const { planId, phone } = req.body;
-
-    if (!planId || !phone) {
-      return res.status(400).json({
-        status: false,
-        error: "planId and phone are required"
-      });
-    }
-
-    if (!/^0\d{10}$/.test(String(phone))) {
-      return res.status(400).json({
-        status: false,
-        error: "Enter a valid 11-digit phone number"
-      });
-    }
-
-    if (!process.env.PAIRGATE_API_KEY) {
-      return res.status(500).json({
-        status: false,
-        error: "PairGate API key is not configured"
-      });
-    }
-
-    // 3. GET PLAN
-    const plan = await DataPlan.findById(planId);
-
-    if (
-      !plan ||
-      plan.status !== "active" ||
-      String(plan.provider).toUpperCase() !== "PAIRGATE"
-    ) {
-      return res.status(404).json({
-        status: false,
-        error: "PairGate data plan not available"
-      });
-    }
-
-    if (!plan.pairgatePlanId) {
-      return res.status(400).json({
-        status: false,
-        error: "PairGate plan ID is missing"
-      });
-    }
-
-    // 4. NETWORK MAPPING
-    const networkMap = {
-      MTN: "mtn",
-      AIRTEL: "airtel",
-      GLO: "glo",
-      "9MOBILE": "9mobile"
-    };
-
-const providerId =
-networkMap[String(plan.network).toUpperCase()];
-console.log("========== PAIRGATE DATA DEBUG ==========");
-console.log("Plan Network:", plan.network);
-console.log("Plan Provider:", plan.provider);
-console.log("PairGate Provider ID:", providerId);
-console.log("PairGate Plan ID:", plan.pairgatePlanId);
-console.log("Plan Cost Price:", plan.costPrice);
-console.log("=========================================");
-
-    if (!providerId) {
-      return res.status(400).json({
-        status: false,
-        error: "Invalid PairGate network"
-      });
-    }
-
-    // 5. GENERATE REQUEST ID
-    requestId = generateRequestID();
-
-    amountKobo = Math.round(
-      Number(plan.sellingPrice) * 100
-    );
-
-    if (!Number.isFinite(amountKobo) || amountKobo <= 0) {
-      return res.status(400).json({
-        status: false,
-        error: "Invalid plan selling price"
-      });
-    }
-
-    // 6. DEBIT WALLET
-    const debitResult = await debitWallet(
-      uid,
-      requestId,
-      amountKobo,
-      {
-        purpose: "buy_data",
-        planId: plan._id.toString(),
-        provider: "PAIRGATE"
-      }
-    );
-
-    if (!debitResult.success) {
-      return res.status(400).json({
-        status: false,
-        error: "Insufficient wallet balance"
-      });
-    }
-
-    walletDebited = true;
-
-    // 7. PURCHASE FROM PAIRGATE
-    let providerResponse;
-
-    try {
-      const response = await axios.post(
-        "https://pairgate.com/api/v1/data/purchase",
-        {
-          provider_id: providerId,
-          plan_id: String(plan.pairgatePlanId),
-          recipient: phone,
-          reference: requestId,
-          max_price: Number(plan.costPrice)
-        },
-        {
-          headers: {
-            Authorization:
-              `Bearer ${process.env.PAIRGATE_API_KEY}`,
-            "Content-Type": "application/json"
-          },
-          timeout: 45000
-        }
-      );
-
-      providerResponse = response.data;
-
-    } catch (providerError) {
-      // Unknown outcome: do not refund automatically.
-      providerResponse =
-        providerError.response?.data || {
-          error: providerError.message
-        };
-
-      const transaction = await Transaction.create({
-        userId: uid,
-        phone,
-        network: plan.network,
-        provider: "PAIRGATE",
-        dataPlan: plan._id,
-        amount: plan.sellingPrice,
-        requestId,
-        providerReference: requestId,
-        status: "pending",
-        providerResponse
-      });
-
-      transactionSaved = true;
-
-      return res.status(200).json({
-        status: true,
-        pending: true,
-        message:
-          "Purchase result is uncertain. Please do not retry yet.",
-        requestId,
-        transactionId: transaction._id
-      });
-    }
-
-    console.log(
-      "PAIRGATE PURCHASE RESPONSE:",
-      JSON.stringify(providerResponse, null, 2)
-    );
-
-    const data = providerResponse?.data || {};
-
-    // 8. PURCHASE ACCEPTED / PROCESSING
-    if (
-      providerResponse?.status === "success" &&
-      data?.status === true &&
-      data?.reference_code
-    ) {
-      const transaction = await Transaction.create({
-        userId: uid,
-        phone,
-        network: plan.network,
-        provider: "PAIRGATE",
-        dataPlan: plan._id,
-        amount: plan.sellingPrice,
-        requestId,
-        providerReference: data.reference_code,
-        status: "pending",
-        providerResponse
-      });
-
-      transactionSaved = true;
-
-      return res.status(200).json({
-        status: true,
-        pending: true,
-        message:
-          data.message || "Data purchase successful and processing.",
-        requestId,
-        transactionId: transaction._id,
-        reference: data.reference_code
-      });
-    }
-
-    // 9. EXPLICIT FAILURE
-    if (
-      providerResponse?.status === "fail" ||
-      providerResponse?.status === "error"
-    ) {
-      await creditWalletIdempotent(
-        uid,
-        "REFUND-" + requestId,
-        amountKobo,
-        {
-          reason: "pairgate_data_purchase_failed",
-          provider: "PAIRGATE"
-        }
-      );
-
-      walletDebited = false;
-
-      return res.status(400).json({
-        status: false,
-        error:
-          providerResponse.message ||
-          "PairGate purchase failed",
-        detail: providerResponse
-      });
-    }
-
-    // 10. UNKNOWN RESPONSE: KEEP PENDING
-    const transaction = await Transaction.create({
-      userId: uid,
-      phone,
-      network: plan.network,
-      provider: "PAIRGATE",
-      dataPlan: plan._id,
-      amount: plan.sellingPrice,
-      requestId,
-      providerReference:
-        data.reference_code || requestId,
-      status: "pending",
-      providerResponse
-    });
-
-    transactionSaved = true;
-
-    return res.status(200).json({
-      status: true,
-      pending: true,
-      message: "Purchase is awaiting verification.",
-      requestId,
-      transactionId: transaction._id
-    });
-
-  } catch (err) {
-    console.error("PAIRGATE BUY DATA ERROR:", err);
-
-    // Preserve debit if purchase outcome or transaction
-    // saving is uncertain. Do not risk double refund.
-    if (walletDebited && !transactionSaved) {
-      console.error(
-        "PAIRGATE RECONCILIATION REQUIRED:",
-        requestId
-      );
-    }
-
-    return res.status(500).json({
-      status: false,
-      pending: walletDebited,
-      error: walletDebited
-        ? "Purchase requires verification. Contact support before retrying."
-        : "PairGate purchase error",
-      requestId
-    });
-  }
-};
-
-
-// ==================================================
-// PAIRGATE CHECK TRANSACTION STATUS
-// ==================================================
-
-exports.checkPairGateTransaction = async (req, res) => {
-  try {
-    const uid = req.auth?.uid;
-
-    if (!uid) {
-      return res.status(401).json({
-        status: false,
-        error: "Unauthorized"
-      });
-    }
-
-    const { request_id } = req.params;
-
-    const transaction = await Transaction.findOne({
-      userId: uid,
-      requestId: request_id,
-      provider: "PAIRGATE"
-    });
-
-    if (!transaction) {
-      return res.status(404).json({
-        status: false,
-        error: "PairGate transaction not found"
-      });
-    }
-
-    if (transaction.status !== "pending") {
-      return res.status(200).json({
-        status: true,
-        transaction
-      });
-    }
-
-    const referenceCode =
-      transaction.providerReference || transaction.requestId;
-
-    const response = await axios.get(
-      "https://pairgate.com/api/v1/transaction/status",
-      {
-        params: {
-          reference_code: referenceCode
-        },
-        headers: {
-          Authorization:
-            `Bearer ${process.env.PAIRGATE_API_KEY}`,
-          "Cache-Control": "no-cache"
-        },
-        timeout: 30000
-      }
-    );
-
-    const result = response.data;
-
-    console.log(
-      "PAIRGATE STATUS RESPONSE:",
-      JSON.stringify(result, null, 2)
-    );
-
-    // Transaction not found is NOT a confirmed failure.
-    if (
-      result?.message === "Transaction not found." ||
-      result?.status === "error"
-    ) {
-      return res.status(200).json({
-        status: true,
-        pending: true,
-        message: result.message ||
-          "Transaction is not yet available for verification.",
-        transaction
-      });
-    }
-
-    // Until PairGate's actual success/failed status
-    // response format is confirmed, do not change
-    // transaction status or refund automatically.
-    return res.status(200).json({
-      status: true,
-      pending: true,
-      message: "Status response received; manual verification required.",
-      providerResponse: result,
-      transaction
-    });
-
-  } catch (err) {
-    console.error(
-      "PAIRGATE STATUS CHECK ERROR:",
-      err.response?.data || err.message
-    );
-
-    return res.status(500).json({
-      status: false,
-      error: "Unable to check PairGate transaction status"
-    });
-  }
-};
 // ================== BUY DATA ==================
 exports.buyData = async (req, res) => {
 
@@ -894,7 +496,218 @@ exports.buyData = async (req, res) => {
           portedNumber: portedNumber === true || String(portedNumber).toLowerCase() === "true",
         });
       }
+      // ==================================================
+      // PAIRGATE
+      // ==================================================
+      else if (
+        String(plan.provider).trim().toUpperCase() ===
+        "PAIRGATE"
+      ) {
 
+        const networkMap = {
+          MTN: "mtn",
+          AIRTEL: "airtel",
+          GLO: "glo",
+          "9MOBILE": "9mobile",
+        };
+
+        const normalizedNetwork = String(plan.network)
+          .trim()
+          .toUpperCase();
+
+        const providerId = networkMap[normalizedNetwork];
+
+        if (!providerId || !plan.pairgatePlanId) {
+
+          await creditWalletIdempotent(
+            uid,
+            "REFUND-" + requestId,
+            amountKobo,
+            {
+              reason: "pairgate_config_error",
+            }
+          );
+
+          return res.status(400).json({
+            status: false,
+            error: "PairGate plan not configured properly",
+            detail: {
+              network: plan.network,
+              pairgatePlanId: plan.pairgatePlanId,
+            },
+          });
+        }
+
+        if (!process.env.PAIRGATE_API_KEY) {
+          await creditWalletIdempotent(
+            uid,
+            "REFUND-" + requestId,
+            amountKobo,
+            {
+              reason: "pairgate_missing_api_key",
+            }
+          );
+
+          return res.status(500).json({
+            status: false,
+            error: "PairGate API key is not configured",
+          });
+        }
+
+        console.log("PAIRGATE DATA REQUEST:", {
+          providerId,
+          planId: String(plan.pairgatePlanId),
+          phone,
+          requestId,
+          maxPrice: Number(plan.costPrice),
+        });
+
+        let pairgateRaw;
+
+        try {
+          const response = await axios.post(
+            "https://pairgate.com/api/v1/data/purchase",
+            {
+              provider_id: providerId,
+              plan_id: String(plan.pairgatePlanId),
+              recipient: String(phone).trim(),
+              reference: requestId,
+              max_price: Number(plan.costPrice),
+            },
+            {
+              headers: {
+                Authorization:
+                  `Bearer ${process.env.PAIRGATE_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 45000,
+            }
+          );
+
+          pairgateRaw = response.data;
+
+        } catch (pairgateError) {
+
+          const errorResponse = pairgateError.response?.data;
+
+          console.error(
+            "PAIRGATE DATA REQUEST ERROR:",
+            errorResponse || pairgateError.message
+          );
+
+          // An explicit provider rejection can be handled
+          // as a failure. A timeout/network error is uncertain.
+          if (
+            errorResponse &&
+            (
+              errorResponse.status === "fail" ||
+              errorResponse.status === "error"
+            )
+          ) {
+            providerResponse = {
+              status: "failed",
+              error:
+                errorResponse.message ||
+                "PairGate rejected the purchase",
+              raw: errorResponse,
+            };
+
+          } else {
+
+            // Do not refund an uncertain purchase automatically.
+            await Transaction.create({
+              userId: uid,
+              phone,
+              network: plan.network,
+              provider: "PAIRGATE",
+              dataPlan: plan._id,
+              amount: plan.sellingPrice,
+              requestId,
+              providerReference: requestId,
+              status: "pending",
+              providerResponse: errorResponse || {
+                error: pairgateError.message,
+              },
+            });
+
+            return res.status(200).json({
+              status: true,
+              pending: true,
+              message:
+                "PairGate purchase requires verification. Please do not retry yet.",
+              requestId,
+              transactionId: requestId,
+              reference: requestId,
+            });
+          }
+        }
+
+        if (pairgateRaw) {
+
+          console.log(
+            "PAIRGATE DATA RAW RESPONSE:",
+            JSON.stringify(pairgateRaw, null, 2)
+          );
+
+          const pairgateData = pairgateRaw.data || {};
+
+          if (
+            pairgateRaw.status === "success" &&
+            pairgateData.status === true &&
+            pairgateData.reference_code
+          ) {
+
+            // PairGate says successful and processing.
+            // Keep pending until final delivery is verified.
+            providerResponse = {
+              status: "pending",
+              message:
+                pairgateData.message ||
+                "PairGate data purchase successful and processing.",
+              reference: pairgateData.reference_code,
+              raw: pairgateRaw,
+            };
+
+          } else if (
+            pairgateRaw.status === "fail" ||
+            pairgateRaw.status === "error"
+          ) {
+
+            providerResponse = {
+              status: "failed",
+              error:
+                pairgateRaw.message ||
+                "PairGate data purchase failed",
+              raw: pairgateRaw,
+            };
+
+          } else {
+
+            // Unknown response: preserve the debit and reconcile.
+            await Transaction.create({
+              userId: uid,
+              phone,
+              network: plan.network,
+              provider: "PAIRGATE",
+              dataPlan: plan._id,
+              amount: plan.sellingPrice,
+              requestId,
+              providerReference:
+                pairgateData.reference_code || requestId,
+              status: "pending",
+              providerResponse: pairgateRaw,
+            });
+
+            return res.status(200).json({
+              status: true,
+              pending: true,
+              message: "PairGate response requires verification.",
+              requestId,
+              transactionId: requestId,
+            });
+          }
+        }
+      }
       // ==================================================
       // UNKNOWN PROVIDER
       // ==================================================
@@ -1169,7 +982,6 @@ exports.buyData = async (req, res) => {
     });
   }
 };
-
 // ==================================================
 // BUY RECHARGE CARD (PAIRGATE E-PIN)
 // ==================================================
