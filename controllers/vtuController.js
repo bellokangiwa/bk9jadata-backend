@@ -340,8 +340,15 @@ exports.buyPairGateData = async (req, res) => {
       "9MOBILE": "9mobile"
     };
 
-    const providerId =
-      networkMap[String(plan.network).toUpperCase()];
+const providerId =
+networkMap[String(plan.network).toUpperCase()];
+console.log("========== PAIRGATE DATA DEBUG ==========");
+console.log("Plan Network:", plan.network);
+console.log("Plan Provider:", plan.provider);
+console.log("PairGate Provider ID:", providerId);
+console.log("PairGate Plan ID:", plan.pairgatePlanId);
+console.log("Plan Cost Price:", plan.costPrice);
+console.log("=========================================");
 
     if (!providerId) {
       return res.status(400).json({
