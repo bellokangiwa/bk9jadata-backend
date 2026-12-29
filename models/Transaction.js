@@ -26,11 +26,16 @@ const transactionSchema = new mongoose.Schema(
     // Provider used
     provider: {
       type: String,
-      enum: ["SMEPLUG", "CLUBKONNECT", "RUFISDATA"],
+      enum: [
+        "SMEPLUG",
+        "CLUBKONNECT",
+        "RUFISDATA",
+        "PAIRGATE",
+      ],
       required: true,
     },
 
-    // Data plan reference (optional for airtime)
+    // Data plan reference
     dataPlan: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "DataPlan",
@@ -43,16 +48,24 @@ const transactionSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Provider request ID
+    // Internal BK9ja request ID
     requestId: {
       type: String,
       required: true,
       unique: true,
     },
 
+    // Provider transaction reference
+    // PairGate status checking uses reference_code
+    providerReference: {
+      type: String,
+      default: null,
+      index: true,
+    },
+
     // Provider response (raw)
     providerResponse: {
-      type: Object,
+      type: mongoose.Schema.Types.Mixed,
       default: {},
     },
 
@@ -61,9 +74,10 @@ const transactionSchema = new mongoose.Schema(
       type: String,
       enum: ["pending", "success", "failed"],
       default: "pending",
+      index: true,
     },
 
-    // Reason for failure (if any)
+    // Reason for failure
     failureReason: {
       type: String,
       default: null,

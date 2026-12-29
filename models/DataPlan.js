@@ -3,21 +3,32 @@ const mongoose = require("mongoose");
 
 const dataPlanSchema = new mongoose.Schema(
   {
+    // =========================
     // NETWORK
+    // =========================
     network: {
       type: String,
       required: true,
       enum: ["MTN", "AIRTEL", "GLO", "9MOBILE"],
     },
 
+    // =========================
     // PROVIDER
+    // =========================
     provider: {
       type: String,
       required: true,
-      enum: ["SMEPLUG", "CLUBKONNECT", "RUFISDATA"],
+      enum: [
+        "SMEPLUG",
+        "CLUBKONNECT",
+        "RUFISDATA",
+        "PAIRGATE",
+      ],
     },
 
-    // CATEGORY SHOWN IN BK9JADATASUB
+    // =========================
+    // CATEGORY
+    // =========================
     category: {
       type: String,
       required: true,
@@ -32,23 +43,40 @@ const dataPlanSchema = new mongoose.Schema(
       ],
     },
 
-    // DURATION
+    // =========================
+    // PLAN TYPE
+    // =========================
     planType: {
       type: String,
       required: true,
-      enum: ["DAILY", "WEEKLY", "MONTHLY"],
+      enum: [
+        "DAILY",
+        "WEEKLY",
+        "BIWEEKLY",
+        "MONTHLY",
+      ],
     },
 
+    // =========================
     // DISPLAY NAME
+    // =========================
     name: {
       type: String,
       required: true,
     },
 
     // =========================
+    // EXACT VALIDITY IN DAYS
+    // =========================
+    durationDays: {
+      type: Number,
+      default: null,
+      min: 1,
+    },
+
+    // =========================
     // SMEPLUG FIELDS
     // =========================
-
     apiCode: {
       type: String,
       default: null,
@@ -67,7 +95,6 @@ const dataPlanSchema = new mongoose.Schema(
     // =========================
     // CLUBKONNECT FIELDS
     // =========================
-
     dataValue: {
       type: Number,
       default: null,
@@ -76,26 +103,25 @@ const dataPlanSchema = new mongoose.Schema(
     // =========================
     // RUFISDATA FIELDS
     // =========================
-
-    // Data ID from RufisData price list
     rufisDataId: {
       type: Number,
       default: null,
     },
 
-    // RufisData network ID:
-    // MTN = 1
-    // GLO = 2
-    // 9MOBILE = 3
-    // AIRTEL = 4
     rufisNetworkId: {
       type: Number,
       default: null,
     },
 
-    // Original RufisData plan category
-    // e.g. SME, CORPORATE GIFTING, DATA SHARE
     rufisPlanType: {
+      type: String,
+      default: null,
+    },
+
+    // =========================
+    // PAIRGATE FIELDS
+    // =========================
+    pairgatePlanId: {
       type: String,
       default: null,
     },
@@ -103,21 +129,21 @@ const dataPlanSchema = new mongoose.Schema(
     // =========================
     // PRICING
     // =========================
-
     costPrice: {
       type: Number,
       required: true,
+      min: 0,
     },
 
     sellingPrice: {
       type: Number,
       required: true,
+      min: 0,
     },
 
     // =========================
     // STATUS
     // =========================
-
     status: {
       type: String,
       enum: ["active", "disabled"],

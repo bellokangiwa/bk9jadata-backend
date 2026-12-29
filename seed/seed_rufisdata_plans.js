@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const mongoose = require("mongoose");
@@ -13,58 +12,50 @@ async function seed() {
     }
 
     if (!Array.isArray(plans) || plans.length === 0) {
-      throw new Error("No RufisData plans found in the plans file");
+      throw new Error("No RufisData plans found");
     }
 
     await mongoose.connect(process.env.MONGO_URI);
 
     console.log("✅ MongoDB connected");
 
-    const operations = plans.map((plan) => {
+    // Remove all existing RufisData plans
+    const deleteResult = await DataPlan.deleteMany({
+      provider: "RUFISDATA",
+    });
+
+    console.log(
+      `🗑️ Deleted ${deleteResult.deletedCount} old RufisData plans`
+    );
+
+    // Remove any old status from the plan file
+    const cleanedPlans = plans.map((plan) => {
       if (
         !plan.network ||
         !plan.rufisDataId ||
-        plan.sellingPrice == null ||
-        plan.costPrice == null
+        plan.costPrice == null ||
+        plan.sellingPrice == null
       ) {
         throw new Error(
           `Invalid RufisData plan: ${JSON.stringify(plan)}`
         );
       }
 
+      const { status, ...planFields } = plan;
+
       return {
-        updateOne: {
-          filter: {
-            provider: "RUFISDATA",
-            network: plan.network,
-            rufisDataId: plan.rufisDataId,
-          },
-
-          update: {
-            // Update plan details and prices.
-            $set: plan,
-
-            // Only set the initial status for newly inserted plans.
-            // Existing plan statuses will remain unchanged.
-            $setOnInsert: {
-              status: "disabled",
-            },
-          },
-
-          upsert: true,
-        },
+        ...planFields,
+        provider: "RUFISDATA",
+        status: "active",
       };
     });
 
-    const result = await DataPlan.bulkWrite(operations, {
-      ordered: false,
-    });
+    // Insert only the plans currently in the file
+    const result = await DataPlan.insertMany(cleanedPlans);
 
     console.log("✅ RufisData plans seeded successfully");
-    console.log("Total selected plans:", plans.length);
-    console.log("New plans inserted:", result.upsertedCount);
-    console.log("Existing plans modified:", result.modifiedCount);
-    console.log("✅ New RufisData plans are DISABLED pending testing.");
+    console.log("Total plans inserted:", result.length);
+    console.log("✅ ALL SEEDED RUFISDATA PLANS ARE ACTIVE");
 
   } catch (err) {
     console.error("❌ RufisData seeding failed:", err.message);
