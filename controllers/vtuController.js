@@ -706,6 +706,220 @@ exports.buyData = async (req, res) => {
         }
       }
       // ==================================================
+      // BILLAM - MTN SME DATA
+      // ==================================================
+
+      else if (
+        String(plan.provider).trim().toUpperCase() === "BILLAM"
+      ) {
+
+        // Billam plans selected for BK9jaDataSub are MTN SME only.
+        if (
+          String(plan.network).trim().toUpperCase() !== "MTN" ||
+          String(plan.category).trim().toUpperCase() !== "SME" ||
+          !plan.billamPlanId
+        ) {
+
+          await creditWalletIdempotent(
+            uid,
+            "REFUND-" + requestId,
+            amountKobo,
+            {
+              reason: "billam_plan_config_error",
+              provider: "BILLAM",
+            }
+          );
+
+          return res.status(400).json({
+            status: false,
+            error: "Invalid Billam SME plan configuration",
+          });
+        }
+
+        const billamToken = process.env.BILLAM_API_TOKEN;
+
+        if (!billamToken) {
+
+          await creditWalletIdempotent(
+            uid,
+            "REFUND-" + requestId,
+            amountKobo,
+            {
+              reason: "billam_missing_api_token",
+              provider: "BILLAM",
+            }
+          );
+
+          return res.status(500).json({
+            status: false,
+            error: "Billam API token is not configured",
+          });
+        }
+
+        console.log("BILLAM DATA PURCHASE REQUEST:", {
+          planId: plan.billamPlanId,
+          network: plan.network,
+          category: plan.category,
+          phone,
+          requestId,
+        });
+
+        try {
+
+          const response = await axios.post(
+            "https://billam.com.ng/api/reseller-purchase.php",
+            {
+              plan_id: Number(plan.billamPlanId),
+              phone: String(phone).trim(),
+              idempotency_key: requestId,
+            },
+            {
+              headers: {
+                Authorization: `Bearer ${billamToken}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 45000,
+            }
+          );
+
+          const billamData = response.data;
+
+          console.log(
+            "BILLAM PURCHASE RESPONSE:",
+            JSON.stringify(billamData, null, 2)
+          );
+
+          if (
+            billamData?.success === true &&
+            String(billamData.status).toLowerCase() === "completed"
+          ) {
+
+            providerResponse = {
+              status: "success",
+              message: "Data purchase successful",
+              reference:
+                billamData.reference ||
+                billamData.order_uid ||
+                requestId,
+              raw: billamData,
+            };
+
+          } else if (
+            billamData?.success === true &&
+            String(billamData.status).toLowerCase() !== "completed"
+          ) {
+
+            // Preserve the debit while the provider result
+            // is awaiting final confirmation.
+            await Transaction.create({
+              userId: uid,
+              phone,
+              network: plan.network,
+              provider: "BILLAM",
+              dataPlan: plan._id,
+              amount: plan.sellingPrice,
+              requestId,
+              providerReference:
+                billamData.reference ||
+                billamData.order_uid ||
+                requestId,
+              status: "pending",
+              providerResponse: billamData,
+            });
+
+            return res.status(200).json({
+              status: true,
+              pending: true,
+              message: "Billam purchase is being processed",
+              requestId,
+              transactionId: requestId,
+            });
+
+          } else {
+
+            // Explicit rejection: Billam reports that the
+            // purchase was not successful.
+            providerResponse = {
+              status: "failed",
+              error:
+                billamData?.error ||
+                "Billam data purchase failed",
+              raw: billamData,
+            };
+          }
+
+        } catch (billamError) {
+
+          const errorData = billamError.response?.data;
+          const httpStatus = billamError.response?.status;
+
+          console.error(
+            "BILLAM PURCHASE ERROR:",
+            httpStatus,
+            errorData || billamError.message
+          );
+
+          // Billam explicitly confirms that all providers
+          // are unavailable and its hold was released.
+          if (
+            httpStatus === 502 &&
+            errorData?.error === "all_providers_unavailable" &&
+            errorData?.refunded === true
+          ) {
+
+            providerResponse = {
+              status: "failed",
+              error: "Billam providers are temporarily unavailable",
+              raw: errorData,
+            };
+
+          } else if (
+            httpStatus &&
+            httpStatus >= 400 &&
+            httpStatus < 500
+          ) {
+
+            // Documented client-side rejection.
+            providerResponse = {
+              status: "failed",
+              error:
+                errorData?.error ||
+                "Billam rejected the purchase request",
+              raw: errorData,
+            };
+
+          } else {
+
+            // Timeout, network error, or uncertain server response.
+            // Keep the wallet debit and save pending to avoid
+            // a duplicate purchase on retry.
+            await Transaction.create({
+              userId: uid,
+              phone,
+              network: plan.network,
+              provider: "BILLAM",
+              dataPlan: plan._id,
+              amount: plan.sellingPrice,
+              requestId,
+              providerReference: requestId,
+              status: "pending",
+              providerResponse: errorData || {
+                error: billamError.message,
+              },
+            });
+
+            return res.status(200).json({
+              status: true,
+              pending: true,
+              message:
+                "Billam purchase requires verification. Please do not retry yet.",
+              requestId,
+              transactionId: requestId,
+            });
+          }
+        }
+      }
+      // ==================================================
       // UNKNOWN PROVIDER
       // ==================================================
 

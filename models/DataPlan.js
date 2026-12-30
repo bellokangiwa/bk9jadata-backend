@@ -23,6 +23,7 @@ const dataPlanSchema = new mongoose.Schema(
         "CLUBKONNECT",
         "RUFISDATA",
         "PAIRGATE",
+        "BILLAM",
       ],
     },
 
@@ -123,6 +124,14 @@ const dataPlanSchema = new mongoose.Schema(
     // =========================
     pairgatePlanId: {
       type: String,
+      default: null,
+    },
+
+    // =========================
+    // BILLAM FIELDS
+    // =========================
+    billamPlanId: {
+      type: Number,
       default: null,
     },
 

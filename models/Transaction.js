@@ -31,6 +31,7 @@ const transactionSchema = new mongoose.Schema(
         "CLUBKONNECT",
         "RUFISDATA",
         "PAIRGATE",
+        "BILLAM",
       ],
       required: true,
     },
