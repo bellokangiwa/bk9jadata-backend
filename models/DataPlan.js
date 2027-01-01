@@ -16,16 +16,16 @@ const dataPlanSchema = new mongoose.Schema(
     // PROVIDER
     // =========================
     provider: {
-      type: String,
-      required: true,
-      enum: [
-        "SMEPLUG",
-        "CLUBKONNECT",
-        "RUFISDATA",
-        "PAIRGATE",
-        "BILLAM",
-      ],
-    },
+  type: String,
+  required: true,
+  enum: [
+    "SMEPLUG",
+    "CLUBKONNECT",
+    "RUFISDATA",
+    "PAIRGATE",
+    "INLOMAX",
+  ],
+},
 
     // =========================
     // CATEGORY
@@ -127,14 +127,13 @@ const dataPlanSchema = new mongoose.Schema(
       default: null,
     },
 
-    // =========================
-    // BILLAM FIELDS
-    // =========================
-    billamPlanId: {
-      type: Number,
-      default: null,
-    },
-
+// =========================
+// INLOMAX FIELDS
+// =========================
+inlomaxServiceId: {
+  type: String,
+  default: null,
+  },
     // =========================
     // PRICING
     // =========================

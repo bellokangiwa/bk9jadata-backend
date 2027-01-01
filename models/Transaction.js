@@ -23,19 +23,17 @@ const transactionSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Provider used
-    provider: {
-      type: String,
-      enum: [
-        "SMEPLUG",
-        "CLUBKONNECT",
-        "RUFISDATA",
-        "PAIRGATE",
-        "BILLAM",
-      ],
-      required: true,
-    },
-
+ provider: {
+  type: String,
+  enum: [
+    "SMEPLUG",
+    "CLUBKONNECT",
+    "RUFISDATA",
+    "PAIRGATE",
+    "INLOMAX",
+  ],
+  required: true,
+},
     // Data plan reference
     dataPlan: {
       type: mongoose.Schema.Types.ObjectId,

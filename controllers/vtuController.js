@@ -706,18 +706,18 @@ exports.buyData = async (req, res) => {
         }
       }
       // ==================================================
-      // BILLAM - MTN SME DATA
+      // INLOMAX - MTN SME DATA
       // ==================================================
 
       else if (
-        String(plan.provider).trim().toUpperCase() === "BILLAM"
+        String(plan.provider).trim().toUpperCase() === "INLOMAX"
       ) {
 
-        // Billam plans selected for BK9jaDataSub are MTN SME only.
+        // Inlomax plans selected for BK9jaDataSub are MTN SME only.
         if (
           String(plan.network).trim().toUpperCase() !== "MTN" ||
           String(plan.category).trim().toUpperCase() !== "SME" ||
-          !plan.billamPlanId
+          !plan.inlomaxServiceId
         ) {
 
           await creditWalletIdempotent(
@@ -725,39 +725,39 @@ exports.buyData = async (req, res) => {
             "REFUND-" + requestId,
             amountKobo,
             {
-              reason: "billam_plan_config_error",
-              provider: "BILLAM",
+              reason: "inlomax_plan_config_error",
+              provider: "INLOMAX",
             }
           );
 
           return res.status(400).json({
             status: false,
-            error: "Invalid Billam SME plan configuration",
+            error: "Invalid Inlomax SME plan configuration",
           });
         }
 
-        const billamToken = process.env.BILLAM_API_TOKEN;
+        const inlomaxToken = process.env.INLOMAX_API_KEY;
 
-        if (!billamToken) {
+        if (!inlomaxToken) {
 
           await creditWalletIdempotent(
             uid,
             "REFUND-" + requestId,
             amountKobo,
             {
-              reason: "billam_missing_api_token",
-              provider: "BILLAM",
+              reason: "inlomax_missing_api_token",
+              provider: "INLOMAX",
             }
           );
 
           return res.status(500).json({
             status: false,
-            error: "Billam API token is not configured",
+            error: "Inlomax API key is not configured",
           });
         }
 
-        console.log("BILLAM DATA PURCHASE REQUEST:", {
-          planId: plan.billamPlanId,
+        console.log("INLOMAX DATA PURCHASE REQUEST:", {
+          serviceID: plan.inlomaxServiceId,
           network: plan.network,
           category: plan.category,
           phone,
@@ -767,144 +767,121 @@ exports.buyData = async (req, res) => {
         try {
 
           const response = await axios.post(
-            "https://billam.com.ng/api/reseller-purchase.php",
+            "https://inlomax.com/api/data",
             {
-              plan_id: Number(plan.billamPlanId),
-              phone: String(phone).trim(),
-              idempotency_key: requestId,
+              serviceID: String(plan.inlomaxServiceId),
+              mobileNumber: String(phone).trim(),
+              "request-id": requestId,
             },
             {
               headers: {
-                Authorization: `Bearer ${billamToken}`,
+                Authorization: `Token ${inlomaxToken}`,
                 "Content-Type": "application/json",
               },
               timeout: 45000,
             }
           );
 
-          const billamData = response.data;
+          const inlomaxData = response.data;
 
           console.log(
-            "BILLAM PURCHASE RESPONSE:",
-            JSON.stringify(billamData, null, 2)
+            "INLOMAX PURCHASE RESPONSE:",
+            JSON.stringify(inlomaxData, null, 2)
           );
 
           if (
-            billamData?.success === true &&
-            String(billamData.status).toLowerCase() === "completed"
+            String(inlomaxData?.status).toLowerCase() === "success" &&
+            String(inlomaxData?.data?.status || "").toLowerCase() === "success"
           ) {
 
             providerResponse = {
               status: "success",
-              message: "Data purchase successful",
+              message:
+                inlomaxData.message || "Data purchase successful",
               reference:
-                billamData.reference ||
-                billamData.order_uid ||
-                requestId,
-              raw: billamData,
+                inlomaxData.data?.reference || requestId,
+              raw: inlomaxData,
             };
 
           } else if (
-            billamData?.success === true &&
-            String(billamData.status).toLowerCase() !== "completed"
+            String(inlomaxData?.status).toLowerCase() === "pending" ||
+            String(inlomaxData?.data?.status || "").toLowerCase() === "pending"
           ) {
 
-            // Preserve the debit while the provider result
-            // is awaiting final confirmation.
             await Transaction.create({
               userId: uid,
               phone,
               network: plan.network,
-              provider: "BILLAM",
+              provider: "INLOMAX",
               dataPlan: plan._id,
               amount: plan.sellingPrice,
               requestId,
               providerReference:
-                billamData.reference ||
-                billamData.order_uid ||
-                requestId,
+                inlomaxData.data?.reference || requestId,
               status: "pending",
-              providerResponse: billamData,
+              providerResponse: inlomaxData,
             });
 
             return res.status(200).json({
               status: true,
               pending: true,
-              message: "Billam purchase is being processed",
+              message: "Inlomax purchase is being processed",
               requestId,
               transactionId: requestId,
             });
 
           } else {
 
-            // Explicit rejection: Billam reports that the
-            // purchase was not successful.
             providerResponse = {
               status: "failed",
               error:
-                billamData?.error ||
-                "Billam data purchase failed",
-              raw: billamData,
+                inlomaxData?.message ||
+                "Inlomax data purchase failed",
+              raw: inlomaxData,
             };
           }
 
-        } catch (billamError) {
+        } catch (inlomaxError) {
 
-          const errorData = billamError.response?.data;
-          const httpStatus = billamError.response?.status;
+          const errorData = inlomaxError.response?.data;
+          const httpStatus = inlomaxError.response?.status;
 
           console.error(
-            "BILLAM PURCHASE ERROR:",
+            "INLOMAX PURCHASE ERROR:",
             httpStatus,
-            errorData || billamError.message
+            errorData || inlomaxError.message
           );
 
-          // Billam explicitly confirms that all providers
-          // are unavailable and its hold was released.
           if (
-            httpStatus === 502 &&
-            errorData?.error === "all_providers_unavailable" &&
-            errorData?.refunded === true
-          ) {
-
-            providerResponse = {
-              status: "failed",
-              error: "Billam providers are temporarily unavailable",
-              raw: errorData,
-            };
-
-          } else if (
             httpStatus &&
             httpStatus >= 400 &&
             httpStatus < 500
           ) {
 
-            // Documented client-side rejection.
             providerResponse = {
               status: "failed",
               error:
-                errorData?.error ||
-                "Billam rejected the purchase request",
+                errorData?.message ||
+                "Inlomax rejected the purchase request",
               raw: errorData,
             };
 
           } else {
 
-            // Timeout, network error, or uncertain server response.
-            // Keep the wallet debit and save pending to avoid
-            // a duplicate purchase on retry.
+            // Unknown outcome: preserve debit and mark pending
+            // to avoid accidental duplicate purchases.
             await Transaction.create({
               userId: uid,
               phone,
               network: plan.network,
-              provider: "BILLAM",
+              provider: "INLOMAX",
               dataPlan: plan._id,
               amount: plan.sellingPrice,
               requestId,
               providerReference: requestId,
               status: "pending",
               providerResponse: errorData || {
-                error: billamError.message,
+                error: inlomaxError.message,
               },
             });
 
@@ -912,7 +889,7 @@ exports.buyData = async (req, res) => {
               status: true,
               pending: true,
               message:
-                "Billam purchase requires verification. Please do not retry yet.",
+                "Inlomax purchase requires verification. Please do not retry yet.",
               requestId,
               transactionId: requestId,
             });
