@@ -708,18 +708,15 @@ exports.buyData = async (req, res) => {
       // ==================================================
       // INLOMAX - MTN SME DATA
       // ==================================================
-
       else if (
         String(plan.provider).trim().toUpperCase() === "INLOMAX"
       ) {
 
-        // Inlomax plans selected for BK9jaDataSub are MTN SME only.
         if (
           String(plan.network).trim().toUpperCase() !== "MTN" ||
           String(plan.category).trim().toUpperCase() !== "SME" ||
           !plan.inlomaxServiceId
         ) {
-
           await creditWalletIdempotent(
             uid,
             "REFUND-" + requestId,
@@ -739,7 +736,6 @@ exports.buyData = async (req, res) => {
         const inlomaxToken = process.env.INLOMAX_API_KEY;
 
         if (!inlomaxToken) {
-
           await creditWalletIdempotent(
             uid,
             "REFUND-" + requestId,
@@ -758,14 +754,11 @@ exports.buyData = async (req, res) => {
 
         console.log("INLOMAX DATA PURCHASE REQUEST:", {
           serviceID: plan.inlomaxServiceId,
-          network: plan.network,
-          category: plan.category,
           phone,
           requestId,
         });
 
         try {
-
           const response = await axios.post(
             "https://inlomax.com/api/data",
             {
@@ -789,11 +782,13 @@ exports.buyData = async (req, res) => {
             JSON.stringify(inlomaxData, null, 2)
           );
 
+          // ==============================================
+          // SUCCESS - SAME NORMALIZATION PATTERN AS PAIRGATE
+          // ==============================================
           if (
-            String(inlomaxData?.status).toLowerCase() === "success" &&
+            String(inlomaxData?.status || "").toLowerCase() === "success" &&
             String(inlomaxData?.data?.status || "").toLowerCase() === "success"
           ) {
-
             providerResponse = {
               status: "success",
               message:
@@ -804,10 +799,11 @@ exports.buyData = async (req, res) => {
             };
 
           } else if (
-            String(inlomaxData?.status).toLowerCase() === "pending" ||
+            String(inlomaxData?.status || "").toLowerCase() === "pending" ||
             String(inlomaxData?.data?.status || "").toLowerCase() === "pending"
           ) {
 
+            // Genuine pending response: do not mark success.
             await Transaction.create({
               userId: uid,
               phone,
@@ -862,14 +858,14 @@ exports.buyData = async (req, res) => {
               status: "failed",
               error:
                 errorData?.message ||
+                errorData?.error ||
                 "Inlomax rejected the purchase request",
               raw: errorData,
             };
 
           } else {
 
-            // Unknown outcome: preserve debit and mark pending
-            // to avoid accidental duplicate purchases.
+            // Unknown result: retain debit and prevent duplicate purchase.
             await Transaction.create({
               userId: uid,
               phone,
@@ -896,6 +892,7 @@ exports.buyData = async (req, res) => {
           }
         }
       }
+
       // ==================================================
       // UNKNOWN PROVIDER
       // ==================================================
